@@ -18,8 +18,7 @@
       "Bash(Remove-Item:*)",
       "Bash(format:*)",
       "Read(./**/*パスワード*)",
-      "Read(./**/*password*)",
-      "Edit(./00_台帳/_スキーマ.md)"
+      "Read(./**/*password*)"
     ]
   },
   "autoMemoryEnabled": true
