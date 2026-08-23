@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Bash(dir:*)",
+      "Bash(type:*)",
+      "Bash(python:*)",
+      "Bash(py:*)",
+      "Skill"
+    ],
+    "deny": [
+      "Bash(del:*)",
+      "Bash(rm:*)",
+      "Bash(rmdir:*)",
+      "Bash(Remove-Item:*)",
+      "Bash(format:*)",
+      "Read(./**/*パスワード*)",
+      "Read(./**/*password*)",
+      "Edit(./00_台帳/_スキーマ.md)"
+    ]
+  },
+  "autoMemoryEnabled": true
+}

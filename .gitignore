@@ -1,0 +1,30 @@
+# 実データは Dropbox 側で管理する。Git には構成とスクリプトのみを置く。
+# 顧客名・契約金額を GitHub に上げないため、台帳の実データは除外し
+# 見出し行のみのテンプレート(00_台帳/_テンプレート/)だけを版管理する。
+00_台帳/*.csv
+20_入力/未処理/*
+20_入力/処理済み/*
+!20_入力/**/.gitkeep
+30_出力/*/*
+!30_出力/*/.gitkeep
+90_資料/backup/*
+!90_資料/backup/.gitkeep
+
+# 個人設定
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Windows / Office
+Thumbs.db
+desktop.ini
+~$*
+*.tmp
+
+# Dropbox の競合ファイル
+*conflicted copy*
+*のコピー*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
