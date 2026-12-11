@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, FabricImage, FabricObject, IText, Rect, type TPointerEvent, type TPointerEventInfo } from 'fabric';
 import { openPdf, type PDFDocumentProxy, type RenderTask } from './pdf';
-import { exportPdf, type PageAnnotations } from './exporter';
+import { exportPdf, mergePdfs, type PageAnnotations } from './exporter';
 import { formatStampDate, renderStamp, todayIso, type DateFormat, type StampShape } from './stamp';
 import { Icon } from './icons';
 
@@ -63,6 +63,98 @@ interface StampProps {
 
 type SelKind = 'none' | 'text' | 'highlight' | 'stamp' | 'multi';
 
+/** 開いている1つのPDF（タブ1つ分）の状態 */
+interface DocRec {
+  id: number;
+  name: string;
+  /** 元のPDFバイト列（保存時の土台） */
+  bytes: Uint8Array;
+  pdf: PDFDocumentProxy;
+  /** ページ番号 → 編集履歴 */
+  hist: Map<number, PageHistory>;
+  pageIndex: number;
+  zoom: number;
+  thumbs: string[];
+  dirty: boolean;
+}
+
+/** マイ印（よく使う印の登録） */
+interface StampFav {
+  id: string;
+  opts: StampProps;
+  /** データ印の日付を押した日の日付にする */
+  dateToday: boolean;
+}
+
+const FAV_KEY = 'pdf-editor.stampFavs.v1';
+const FAV_LIMIT = 9;
+const DEFAULT_FAVS: StampFav[] = [
+  { text: '承認', shape: 'round' as StampShape },
+  { text: '確認', shape: 'round' as StampShape },
+  { text: '済', shape: 'round' as StampShape },
+  { text: '', shape: 'date' as StampShape },
+].map((f, i) => ({
+  id: `default-${i}`,
+  dateToday: f.shape === 'date',
+  opts: {
+    shape: f.shape,
+    text: f.text,
+    top: '承認',
+    bottom: '佐藤',
+    date: todayIso(),
+    dateFormat: 'ymd',
+    sizeMm: f.shape === 'date' ? 18 : 13,
+    color: '#dc2f2f',
+  },
+}));
+
+function loadFavs(): StampFav[] {
+  try {
+    const raw = localStorage.getItem(FAV_KEY);
+    if (raw) {
+      const v = JSON.parse(raw);
+      if (Array.isArray(v)) return v as StampFav[];
+    }
+  } catch {
+    /* 保存領域が使えない環境では既定値を使う */
+  }
+  return DEFAULT_FAVS;
+}
+
+function saveFavs(favs: StampFav[]) {
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify(favs));
+  } catch {
+    /* 保存できなくても動作は継続 */
+  }
+}
+
+function favLabel(f: StampFav): string {
+  if (f.opts.shape === 'date') return `日付印（${f.opts.top}/${f.opts.bottom}）`;
+  return `${f.opts.shape === 'square' ? '角印' : '丸印'}「${f.opts.text}」`;
+}
+
+function renderStampUrl(o: StampProps): string {
+  return renderStamp({
+    shape: o.shape,
+    text: o.text,
+    top: o.top,
+    bottom: o.bottom,
+    date: formatStampDate(o.date, o.dateFormat),
+    color: o.color,
+  }).toDataURL('image/png');
+}
+
+function isPdfFile(f: File) {
+  return /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+}
+
+function errMessage(e: unknown): string {
+  const m = (e as Error)?.message ?? String(e);
+  if (/encrypt/i.test(m)) return 'このPDFは保護（暗号化）されているため処理できません';
+  return m;
+}
+
 function fontKeyOf(family: string | undefined): FontKey {
   return family === FONTS.mincho.family ? 'mincho' : 'gothic';
 }
@@ -82,7 +174,8 @@ function downloadBytes(bytes: Uint8Array, name: string) {
 export default function App() {
   // ---------- 文書状態 ----------
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
-  const [fileName, setFileName] = useState('');
+  const [docs, setDocs] = useState<DocRec[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [pageSize, setPageSize] = useState({ w: 0, h: 0 });
@@ -108,12 +201,13 @@ export default function App() {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [editedPages, setEditedPages] = useState<Set<number>>(new Set());
-  const [dirty, setDirty] = useState(false);
+  const [favs, setFavs] = useState<StampFav[]>(loadFavs);
 
   // ---------- UI状態 ----------
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [, forceRender] = useState(0);
 
   // ---------- refs（fabric のイベントハンドラから最新値を参照するため） ----------
   const hostRef = useRef<HTMLDivElement>(null);
@@ -131,9 +225,27 @@ export default function App() {
   const pageIdxRef = useRef(0);
   const loadChainRef = useRef<Promise<void>>(Promise.resolve());
   const renderTaskRef = useRef<RenderTask | null>(null);
-  const settingsRef = useRef({ tool, textProps, hl, stamp, showThumbs });
-  settingsRef.current = { tool, textProps, hl, stamp, showThumbs };
+  const ghostRef = useRef<HTMLImageElement>(null);
+  const docsRef = useRef<DocRec[]>([]);
+  const activeRef = useRef<DocRec | null>(null);
+  const nextIdRef = useRef(1);
+  const dragTabRef = useRef<number | null>(null);
+  const settingsRef = useRef({ tool, textProps, hl, stamp, showThumbs, zoom });
+  settingsRef.current = { tool, textProps, hl, stamp, showThumbs, zoom };
   pageIdxRef.current = pageIndex;
+  docsRef.current = docs;
+  activeRef.current = docs.find((d) => d.id === activeId) ?? null;
+  const active = activeRef.current;
+  const anyDirty = docs.some((d) => d.dirty);
+
+  /** 現在のタブを「未保存の編集あり」にする */
+  const markDirty = useCallback(() => {
+    const rec = activeRef.current;
+    if (rec && !rec.dirty) {
+      rec.dirty = true;
+      forceRender((n) => n + 1);
+    }
+  }, []);
 
   const notify = useCallback((msg: string, error = false) => {
     setToast({ msg, error });
@@ -173,9 +285,9 @@ export default function App() {
     if (h.stack.length > HISTORY_LIMIT) h.stack.shift();
     h.redo = [];
     h.count = fc.getObjects().length;
-    setDirty(true);
+    markDirty();
     syncHistState();
-  }, [getHist, snapshot, syncHistState]);
+  }, [getHist, snapshot, syncHistState, markDirty]);
 
   const loadSnapshot = useCallback(
     (s: string) => {
@@ -218,9 +330,9 @@ export default function App() {
     const h = getHist(pageIdxRef.current);
     if (h.stack.length <= 1) return;
     h.redo.push(h.stack.pop()!);
-    setDirty(true);
+    markDirty();
     void loadSnapshot(h.stack[h.stack.length - 1]);
-  }, [getHist, loadSnapshot]);
+  }, [getHist, loadSnapshot, markDirty]);
 
   const redo = useCallback(() => {
     const fc = fcRef.current;
@@ -229,9 +341,9 @@ export default function App() {
     const s = h.redo.pop();
     if (!s) return;
     h.stack.push(s);
-    setDirty(true);
+    markDirty();
     void loadSnapshot(s);
-  }, [getHist, loadSnapshot]);
+  }, [getHist, loadSnapshot, markDirty]);
 
   // ======================================================
   // 選択中オブジェクトの判定と、パネル値の同期
@@ -286,7 +398,7 @@ export default function App() {
   }, []);
 
   const placeStamp = useCallback(
-    async (x: number, y: number) => {
+    async (x: number, y: number, keepTool = false) => {
       const fc = fcRef.current!;
       const sp = settingsRef.current.stamp;
       const src = renderStamp({
@@ -305,7 +417,7 @@ export default function App() {
       fc.setActiveObject(img);
       fc.requestRenderAll();
       refreshSelection();
-      setTool('select');
+      if (!keepTool) setTool('select');
     },
     [refreshSelection],
   );
@@ -428,7 +540,7 @@ export default function App() {
       });
       fc.requestRenderAll();
     });
-    fc.on('mouse:up', () => {
+    fc.on('mouse:up', (opt) => {
       const d = drawRef.current;
       if (d) {
         drawRef.current = null;
@@ -455,7 +567,8 @@ export default function App() {
           setTool('select');
         } else placeText(pend.x, pend.y);
       } else if (t === 'stamp') {
-        void placeStamp(pend.x, pend.y);
+        // Shift を押しながらクリックすると、続けて同じ印を押せる
+        void placeStamp(pend.x, pend.y, (opt.e as MouseEvent).shiftKey);
       }
     });
 
@@ -500,50 +613,128 @@ export default function App() {
     return Math.max(0.1, Math.min(4, Math.floor(z * 100) / 100));
   }, []);
 
-  const openFile = useCallback(
-    async (file: File) => {
-      if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
-        notify('PDFファイルを選択してください', true);
-        return;
+  /** タブを切り替える（現在のタブの状態を保存してから、指定タブを表示） */
+  const activate = useCallback(
+    (rec: DocRec | null) => {
+      const cur = activeRef.current;
+      if (cur && cur !== rec) {
+        commitCurrent();
+        cur.pageIndex = pageIdxRef.current;
+        cur.zoom = settingsRef.current.zoom;
       }
-      if (dirty && !window.confirm('保存していない編集内容があります。破棄して別のPDFを開きますか？')) return;
-      setBusy('読み込み中…');
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const d = await openPdf(bytes);
-        const p1 = await d.getPage(1);
-        const vp = p1.getViewport({ scale: 1 });
-        await doc?.destroy();
-        bytesRef.current = bytes;
-        histRef.current = new Map();
-        loadChainRef.current = Promise.resolve();
+      loadChainRef.current = Promise.resolve();
+      thumbRefs.current = [];
+      setTool('select');
+      setSelKind('none');
+      if (!rec) {
         suspendRef.current = true;
         fcRef.current?.clear();
         suspendRef.current = false;
-        thumbRefs.current = [];
+        histRef.current = new Map();
+        bytesRef.current = null;
+        activeRef.current = null;
+        setActiveId(null);
+        setDoc(null);
         setThumbs([]);
-        setFileName(file.name);
-        setPageIndex(0);
-        setPageInput('1');
-        setZoom(Math.min(1.5, fitZoom(vp.width, vp.height, 'width')));
-        setDirty(false);
         setEditedPages(new Set());
-        setTool('select');
-        setDoc(d);
-      } catch (e) {
-        const name = (e as { name?: string })?.name;
-        notify(
-          name === 'PasswordException'
-            ? 'パスワード付きPDFは開けません'
-            : `PDFを開けませんでした: ${(e as Error)?.message ?? e}`,
-          true,
-        );
-      } finally {
-        setBusy(null);
+        setCanUndo(false);
+        setCanRedo(false);
+        return;
       }
+      histRef.current = rec.hist;
+      bytesRef.current = rec.bytes;
+      activeRef.current = rec;
+      setThumbs(rec.thumbs);
+      setPageIndex(rec.pageIndex);
+      setPageInput(String(rec.pageIndex + 1));
+      setZoom(rec.zoom);
+      setActiveId(rec.id);
+      setDoc(rec.pdf);
     },
-    [dirty, doc, fitZoom, notify],
+    [commitCurrent],
   );
+
+  /** PDFバイト列から新しいタブを作る */
+  const createRec = useCallback(
+    async (name: string, bytes: Uint8Array, dirty: boolean): Promise<DocRec> => {
+      const pdf = await openPdf(bytes);
+      const p1 = await pdf.getPage(1);
+      const vp = p1.getViewport({ scale: 1 });
+      return {
+        id: nextIdRef.current++,
+        name,
+        bytes,
+        pdf,
+        hist: new Map(),
+        pageIndex: 0,
+        zoom: Math.min(1.5, fitZoom(vp.width, vp.height, 'width')),
+        thumbs: [],
+        dirty,
+      };
+    },
+    [fitZoom],
+  );
+
+  const openFiles = useCallback(
+    async (files: File[]) => {
+      const pdfs = files.filter(isPdfFile);
+      if (pdfs.length === 0) {
+        notify('PDFファイルを選択してください', true);
+        return;
+      }
+      const added: DocRec[] = [];
+      const failed: string[] = [];
+      for (const [i, file] of pdfs.entries()) {
+        setBusy(`読み込み中… ${i + 1}/${pdfs.length}`);
+        try {
+          added.push(await createRec(file.name, new Uint8Array(await file.arrayBuffer()), false));
+        } catch (e) {
+          const name = (e as { name?: string })?.name;
+          failed.push(`${file.name}（${name === 'PasswordException' ? 'パスワード付き' : errMessage(e)}）`);
+        }
+      }
+      setBusy(null);
+      if (added.length) {
+        const list = [...docsRef.current, ...added];
+        docsRef.current = list;
+        setDocs(list);
+        activate(added[0]);
+        if (added.length > 1) notify(`${added.length}件のPDFを開きました（上のタブで切り替え）`);
+      }
+      if (failed.length) notify(`開けなかったファイル: ${failed.join('、')}`, true);
+      if (files.length > pdfs.length) notify('PDF以外のファイルは無視しました');
+    },
+    [activate, createRec, notify],
+  );
+
+  const closeDoc = useCallback(
+    (rec: DocRec) => {
+      if (rec.dirty && !window.confirm(`「${rec.name}」には保存していない編集があります。閉じますか？`)) return;
+      const list = docsRef.current;
+      const idx = list.indexOf(rec);
+      const rest = list.filter((d) => d !== rec);
+      if (activeRef.current === rec) {
+        // 閉じるタブの編集は破棄するため、現在状態の保存は行わない
+        activeRef.current = null;
+        activate(rest[Math.min(idx, rest.length - 1)] ?? null);
+      }
+      docsRef.current = rest;
+      setDocs(rest);
+      void rec.pdf.destroy();
+    },
+    [activate],
+  );
+
+  const moveTab = useCallback((fromId: number, toId: number) => {
+    const list = [...docsRef.current];
+    const from = list.findIndex((d) => d.id === fromId);
+    const to = list.findIndex((d) => d.id === toId);
+    if (from < 0 || to < 0 || from === to) return;
+    const [m] = list.splice(from, 1);
+    list.splice(to, 0, m);
+    docsRef.current = list;
+    setDocs(list);
+  }, []);
 
   // ======================================================
   // ページ描画
@@ -603,6 +794,8 @@ export default function App() {
   // サムネイル生成（順番に低解像度で描画）
   useEffect(() => {
     if (!doc) return;
+    const rec = docsRef.current.find((d) => d.pdf === doc);
+    if (rec && rec.thumbs.length >= doc.numPages) return;
     let cancelled = false;
     (async () => {
       const out: string[] = [];
@@ -618,6 +811,7 @@ export default function App() {
         out[i] = c.toDataURL('image/jpeg', 0.75);
         if (i % 4 === 3 || i === doc.numPages - 1) setThumbs([...out]);
       }
+      if (rec) rec.thumbs = out;
     })().catch(() => {
       /* サムネイル失敗は本体の動作に影響しないため無視 */
     });
@@ -647,36 +841,137 @@ export default function App() {
   // ======================================================
   // 保存
   // ======================================================
-  const save = useCallback(async () => {
-    if (!doc || !bytesRef.current) return;
-    commitCurrent();
-    setBusy('保存用PDFを作成中…');
-    try {
+  /** タブの内容（編集を焼き込んだPDF）を作る。編集がなければ元のバイト列をそのまま返す */
+  const buildPdf = useCallback(
+    async (rec: DocRec, label: string): Promise<Uint8Array> => {
+      if (rec === activeRef.current) commitCurrent();
       const pages: PageAnnotations[] = [];
-      for (const [index, h] of histRef.current) {
+      for (const [index, h] of rec.hist) {
         if (h.count === 0) continue;
-        const p = await doc.getPage(index + 1);
+        const p = await rec.pdf.getPage(index + 1);
         const vp = p.getViewport({ scale: 1 });
         pages.push({ index, json: JSON.parse(h.stack[h.stack.length - 1]), width: vp.width, height: vp.height });
       }
+      if (pages.length === 0) return rec.bytes;
       pages.sort((a, b) => a.index - b.index);
-      const out = await exportPdf(bytesRef.current, pages, (d, t) => setBusy(`保存用PDFを作成中… ${d}/${t}ページ`));
-      const base = fileName.replace(/\.pdf$/i, '');
-      downloadBytes(out, `${base}_編集済み.pdf`);
-      setDirty(false);
-      notify(pages.length ? `保存しました（編集 ${pages.length} ページ）` : '編集がないため元のまま保存しました');
+      return exportPdf(rec.bytes, pages, (d, t) => setBusy(`${label} ${d}/${t}ページ`));
+    },
+    [commitCurrent],
+  );
+
+  /** 保存名は元のファイル名のまま（「_編集済み」等は付けない） */
+  const outName = (name: string) => (/\.pdf$/i.test(name) ? name : `${name}.pdf`);
+
+  const saveDoc = useCallback(
+    async (rec: DocRec | null) => {
+      if (!rec) return;
+      setBusy('保存用PDFを作成中…');
+      try {
+        const out = await buildPdf(rec, '保存用PDFを作成中…');
+        downloadBytes(out, outName(rec.name));
+        rec.dirty = false;
+        forceRender((n) => n + 1);
+        notify(`「${outName(rec.name)}」を保存しました`);
+      } catch (e) {
+        notify(`保存に失敗しました: ${errMessage(e)}`, true);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [buildPdf, notify],
+  );
+
+  const save = useCallback(() => saveDoc(activeRef.current), [saveDoc]);
+
+  const saveAll = useCallback(async () => {
+    const targets = docsRef.current.filter((d) => d.dirty);
+    if (targets.length === 0) return notify('未保存の編集があるファイルはありません');
+    let ok = 0;
+    for (const [i, rec] of targets.entries()) {
+      setBusy(`保存中… ${i + 1}/${targets.length}「${rec.name}」`);
+      try {
+        downloadBytes(await buildPdf(rec, `保存中… ${i + 1}/${targets.length}`), outName(rec.name));
+        rec.dirty = false;
+        ok++;
+        // ブラウザが連続ダウンロードを取りこぼさないよう少し間を空ける
+        await new Promise((r) => setTimeout(r, 400));
+      } catch (e) {
+        notify(`「${rec.name}」の保存に失敗しました: ${errMessage(e)}`, true);
+      }
+    }
+    setBusy(null);
+    forceRender((n) => n + 1);
+    if (ok) notify(`${ok}件のPDFを保存しました`);
+  }, [buildPdf, notify]);
+
+  /** 開いている全タブを並び順に1つのPDFへ結合し、新しいタブで開く */
+  const mergeAll = useCallback(async () => {
+    const list = docsRef.current;
+    if (list.length < 2) return;
+    const base = list[0].name.replace(/\.pdf$/i, '');
+    const name = window.prompt(
+      `${list.length}件のPDFを、タブの並び順で1つに結合します。\n` +
+        '（各ファイルの編集内容は結合時に確定され、元のタブはそのまま残ります）\n\n結合後のファイル名：',
+      `${base}_結合`,
+    );
+    if (name === null) return;
+    try {
+      const parts: Uint8Array[] = [];
+      for (const [i, rec] of list.entries()) {
+        setBusy(`結合の準備中… ${i + 1}/${list.length}「${rec.name}」`);
+        parts.push(await buildPdf(rec, `結合の準備中… ${i + 1}/${list.length}`));
+      }
+      setBusy('結合中…');
+      const merged = await mergePdfs(parts);
+      const rec = await createRec(outName(name.trim() || `${base}_結合`), merged, true);
+      const next = [...docsRef.current, rec];
+      docsRef.current = next;
+      setDocs(next);
+      activate(rec);
+      notify(`結合しました（${rec.pdf.numPages}ページ）。「保存」でダウンロードできます`);
     } catch (e) {
-      const name = (e as { name?: string; constructor?: { name?: string } })?.constructor?.name;
-      notify(
-        name === 'EncryptedPDFError'
-          ? 'このPDFは保護（暗号化）されているため保存できません'
-          : `保存に失敗しました: ${(e as Error)?.message ?? e}`,
-        true,
-      );
+      notify(`結合に失敗しました: ${errMessage(e)}`, true);
     } finally {
       setBusy(null);
     }
-  }, [doc, fileName, commitCurrent, notify]);
+  }, [activate, buildPdf, createRec, notify]);
+
+  // ======================================================
+  // マイ印
+  // ======================================================
+  /** マイ印を選ぶ → 印がマウスに付いてくる状態になり、クリックした位置に押せる */
+  const armFav = useCallback(
+    (f: StampFav) => {
+      if (!activeRef.current) return;
+      setStamp({ ...f.opts, date: f.dateToday ? todayIso() : f.opts.date });
+      setTool('stamp');
+    },
+    [],
+  );
+
+  const addFav = () => {
+    if (favs.length >= FAV_LIMIT) return notify(`マイ印は${FAV_LIMIT}個までです。不要なものを削除してください`, true);
+    const f: StampFav = {
+      id: `fav-${Date.now()}`,
+      opts: { ...stamp },
+      dateToday: stamp.shape === 'date' && stamp.date === todayIso(),
+    };
+    const next = [...favs, f];
+    setFavs(next);
+    saveFavs(next);
+    notify(`マイ印に登録しました（キー ${next.length}）`);
+  };
+
+  const removeFav = (id: string) => {
+    const next = favs.filter((f) => f.id !== id);
+    setFavs(next);
+    saveFavs(next);
+  };
+
+  const favUrls = useMemo(
+    () => favs.map((f) => renderStampUrl({ ...f.opts, date: f.dateToday ? todayIso() : f.opts.date })),
+    [favs],
+  );
 
   // ======================================================
   // パネル操作 → 選択中オブジェクトへ反映
@@ -710,18 +1005,30 @@ export default function App() {
     }
   };
 
-  const stampPreview = useMemo(
-    () =>
-      renderStamp({
-        shape: stamp.shape,
-        text: stamp.text,
-        top: stamp.top,
-        bottom: stamp.bottom,
-        date: formatStampDate(stamp.date, stamp.dateFormat),
-        color: stamp.color,
-      }).toDataURL('image/png'),
-    [stamp],
-  );
+  const stampPreview = useMemo(() => renderStampUrl(stamp), [stamp]);
+
+  /** 印鑑ツール中、印の影をマウス位置に表示する */
+  const onPageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const g = ghostRef.current;
+    if (!g) return;
+    if (tool !== 'stamp') {
+      g.style.display = 'none';
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    const size = stamp.sizeMm * MM_TO_PT * zoom;
+    g.style.display = 'block';
+    g.style.width = `${size}px`;
+    g.style.height = `${size}px`;
+    g.style.left = `${e.clientX - r.left - size / 2}px`;
+    g.style.top = `${e.clientY - r.top - size / 2}px`;
+  };
+  const hideGhost = () => {
+    if (ghostRef.current) ghostRef.current.style.display = 'none';
+  };
+  useEffect(() => {
+    if (tool !== 'stamp') hideGhost();
+  }, [tool]);
 
   // ======================================================
   // キーボード・ドラッグ＆ドロップ・離脱警告
@@ -779,6 +1086,9 @@ export default function App() {
         goToPage(pageIdxRef.current + 1);
       } else if (!active && (e.key === 'PageUp' || e.key === 'ArrowLeft')) {
         goToPage(pageIdxRef.current - 1);
+      } else if (!mod && doc && /^[1-9]$/.test(e.key)) {
+        const f = favs[Number(e.key) - 1];
+        if (f) armFav(f);
       } else if (!mod && doc) {
         if (k === 'v') setTool('select');
         else if (k === 't') setTool('text');
@@ -814,11 +1124,7 @@ export default function App() {
       e.preventDefault();
       depth = 0;
       setDragOver(false);
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      const pdf = files.find((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-      if (!pdf) return notify('PDFファイルをドロップしてください', true);
-      if (files.length > 1) notify(`複数ファイルのうち「${pdf.name}」を開きます`);
-      void openFile(pdf);
+      void openFiles(Array.from(e.dataTransfer?.files ?? []));
     };
     window.addEventListener('dragenter', enter);
     window.addEventListener('dragover', over);
@@ -830,17 +1136,17 @@ export default function App() {
       window.removeEventListener('dragleave', leave);
       window.removeEventListener('drop', drop);
     };
-  }, [openFile, notify]);
+  }, [openFiles]);
 
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
-      if (!dirty) return;
+      if (!anyDirty) return;
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
-  }, [dirty]);
+  }, [anyDirty]);
 
   // Ctrl / ⌘ + ホイールでズーム
   useEffect(() => {
@@ -878,7 +1184,12 @@ export default function App() {
             <Icon.Open />
             <span>開く</span>
           </button>
-          <button className="tb-btn primary" onClick={() => void save()} disabled={!doc} title={`保存 (${modKey}S)`}>
+          <button
+            className="tb-btn primary"
+            onClick={() => void save()}
+            disabled={!doc}
+            title={`保存 (${modKey}S)：「${active?.name ?? ''}」の名前でダウンロード`}
+          >
             <Icon.Save />
             <span>保存</span>
           </button>
@@ -949,12 +1260,78 @@ export default function App() {
             <Icon.ZoomIn />
           </button>
         </div>
-        <div className="tb-spacer" />
-        <div className="file-name" title={fileName}>
-          {fileName}
-          {dirty && <span className="dirty-dot" title="未保存の編集があります" />}
+        <div className="tb-sep" />
+        <div className="tb-group quick-stamps" aria-label="マイ印">
+          <span className="muted">マイ印</span>
+          {favs.map((f, i) => (
+            <button
+              key={f.id}
+              className={`quick-stamp ${tool === 'stamp' && JSON.stringify({ ...f.opts, date: '' }) === JSON.stringify({ ...stamp, date: '' }) ? 'on' : ''}`}
+              disabled={!doc}
+              onClick={() => armFav(f)}
+              title={`${favLabel(f)}（キー ${i + 1}）：押した後、ページ上の押したい位置をクリック`}
+            >
+              <img src={favUrls[i]} alt={favLabel(f)} />
+              <span className="key">{i + 1}</span>
+            </button>
+          ))}
         </div>
+        <div className="tb-spacer" />
       </header>
+
+      {/* ===== タブ（開いているPDF） ===== */}
+      {docs.length > 0 && (
+        <div className="tabbar">
+          <div className="tabs">
+            {docs.map((d) => (
+              <div
+                key={d.id}
+                className={`tab ${d.id === activeId ? 'active' : ''}`}
+                draggable
+                onDragStart={(e) => {
+                  dragTabRef.current = d.id;
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={(e) => {
+                  if (dragTabRef.current !== null) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragTabRef.current !== null) moveTab(dragTabRef.current, d.id);
+                  dragTabRef.current = null;
+                }}
+                onDragEnd={() => (dragTabRef.current = null)}
+                onClick={() => d.id !== activeId && activate(d)}
+                title={`${d.name}（ドラッグで並べ替え）`}
+              >
+                <span className="tab-name">{d.name}</span>
+                {d.dirty && <span className="dirty-dot" title="未保存の編集があります" />}
+                <button
+                  className="tab-close"
+                  title="閉じる"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeDoc(d);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            <button className="tab-add" title="PDFを追加で開く" onClick={() => fileInputRef.current?.click()}>
+              ＋
+            </button>
+          </div>
+          <div className="tab-actions">
+            <button onClick={() => void mergeAll()} disabled={docs.length < 2} title="全タブを並び順に1つのPDFへ結合">
+              結合
+            </button>
+            <button onClick={() => void saveAll()} disabled={!anyDirty} title="未保存のPDFをすべてダウンロード">
+              すべて保存
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="main">
         {/* ===== 左：ツール ===== */}
@@ -1008,15 +1385,21 @@ export default function App() {
           {!doc && (
             <button className="dropzone" onClick={() => fileInputRef.current?.click()}>
               <Icon.FilePdf />
-              <strong>PDFをここにドラッグ＆ドロップ</strong>
+              <strong>PDFをここにドラッグ＆ドロップ（複数可）</strong>
               <span>またはクリックしてファイルを選択</span>
               <small>ファイルはこのブラウザ内だけで処理され、外部には一切送信されません</small>
             </button>
           )}
           <div className="page-wrap" style={{ display: doc ? 'block' : 'none' }}>
-            <div className="page" style={{ width: pageSize.w * zoom, height: pageSize.h * zoom }}>
+            <div
+              className="page"
+              style={{ width: pageSize.w * zoom, height: pageSize.h * zoom }}
+              onMouseMove={onPageMouseMove}
+              onMouseLeave={hideGhost}
+            >
               <canvas ref={pdfCanvasRef} className="pdf-layer" />
               <div ref={hostRef} className="edit-layer" />
+              <img ref={ghostRef} className="stamp-ghost" src={stampPreview} alt="" />
             </div>
           </div>
           {dragOver && <div className="drop-overlay">ドロップしてPDFを開く</div>}
@@ -1037,7 +1420,10 @@ export default function App() {
                   <b>網掛け</b>：ドラッグで範囲を囲む
                 </li>
                 <li>
-                  <b>印鑑</b>：文字を設定してページをクリック
+                  <b>マイ印</b>：上部の印（または数字キー）を押してから、ページの押したい位置をクリック。Shift+クリックで続けて押せます
+                </li>
+                <li>
+                  <b>複数PDF</b>：まとめて開くとタブで切替。「結合」で1つのPDFに
                 </li>
                 <li>配置したものはクリックで選択し、移動・拡大縮小・回転できます</li>
                 <li>
@@ -1144,7 +1530,9 @@ export default function App() {
           {doc && showStampPanel && (
             <div className="panel">
               <h3>印鑑スタンプ</h3>
-              <p className="hint">設定後、ページ上の押したい位置をクリックしてください。</p>
+              <p className="hint">
+                ページ上の押したい位置をクリックしてください（Shift+クリックで続けて押せます／Escで終了）。
+              </p>
               <div className="seg full">
                 {(
                   [
@@ -1246,6 +1634,24 @@ export default function App() {
                   ))}
                 </div>
               </label>
+              <button className="fav-add" onClick={addFav}>
+                ＋ この印をマイ印に登録
+              </button>
+              {favs.length > 0 && (
+                <div className="fav-list">
+                  <span className="muted">登録済みのマイ印（上部バー・数字キーで呼び出し）</span>
+                  {favs.map((f, i) => (
+                    <div key={f.id} className="fav-item">
+                      <span className="key">{i + 1}</span>
+                      <img src={favUrls[i]} alt="" />
+                      <span className="fav-name">{favLabel(f)}</span>
+                      <button title="マイ印から削除" onClick={() => removeFav(f.id)}>
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1281,11 +1687,12 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         accept="application/pdf,.pdf"
+        multiple
         hidden
         onChange={(e) => {
-          const f = e.target.files?.[0];
+          const files = Array.from(e.target.files ?? []);
           e.target.value = '';
-          if (f) void openFile(f);
+          if (files.length) void openFiles(files);
         }}
       />
 

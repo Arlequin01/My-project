@@ -74,3 +74,14 @@ export async function exportPdf(
   }
   return doc.save();
 }
+
+/** 複数のPDFを、与えた順番どおりに1つへ結合する */
+export async function mergePdfs(list: Uint8Array[]): Promise<Uint8Array> {
+  const out = await PDFDocument.create();
+  for (const bytes of list) {
+    const src = await PDFDocument.load(bytes, { updateMetadata: false });
+    const pages = await out.copyPages(src, src.getPageIndices());
+    pages.forEach((p) => out.addPage(p));
+  }
+  return out.save();
+}

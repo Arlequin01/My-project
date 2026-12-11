@@ -45,10 +45,20 @@ button:disabled {
 }
 
 .app {
-  display: grid;
-  grid-template-rows: 48px minmax(0, 1fr) 26px;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   height: 100%;
+}
+.topbar,
+.tabbar,
+.statusbar {
+  flex: none;
+}
+.topbar {
+  height: 48px;
+}
+.statusbar {
+  height: 26px;
 }
 
 /* ---------- 上部バー ---------- */
@@ -155,6 +165,7 @@ button:disabled {
 
 /* ---------- メイン ---------- */
 .main {
+  flex: 1;
   display: flex;
   min-height: 0;
   min-width: 0;
@@ -595,4 +606,213 @@ button.small {
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ---------- タブ ---------- */
+.tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 34px;
+  background: #242424;
+  border-bottom: 1px solid #111;
+  min-width: 0;
+}
+.tabs {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  min-width: 0;
+}
+.tabs::-webkit-scrollbar {
+  height: 4px;
+}
+.tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 0 6px 0 12px;
+  border-right: 1px solid #111;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.tab:hover {
+  background: #2e2e2e;
+}
+.tab.active {
+  background: var(--bg-viewer);
+  color: #fff;
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  line-height: 1;
+  font-size: 15px;
+  color: inherit;
+}
+.tab-close:hover {
+  background: #555;
+  color: #fff;
+}
+.tab-add {
+  flex: none;
+  width: 34px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+}
+.tab-add:hover {
+  background: #2e2e2e;
+  color: #fff;
+}
+.tab-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-left: 1px solid #111;
+}
+.tab-actions button {
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #333;
+  font-size: 12px;
+}
+.tab-actions button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+/* ---------- マイ印 ---------- */
+.quick-stamps {
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+}
+.quick-stamps > .muted {
+  margin-right: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.quick-stamp {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: #f4f1ea;
+}
+.quick-stamp img {
+  width: 30px;
+  height: 30px;
+}
+.quick-stamp:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.quick-stamp.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.quick-stamp .key,
+.fav-item .key {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: #555;
+  color: #fff;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+}
+.stamp-ghost {
+  position: absolute;
+  display: none;
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 5;
+}
+.fav-add {
+  width: 100%;
+  height: 30px;
+  margin-top: 4px;
+  border: 1px dashed #666;
+  border-radius: 4px;
+  background: transparent;
+}
+.fav-add:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
+.fav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+.fav-list > .muted {
+  font-size: 11px;
+}
+.fav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--bg-input);
+}
+.fav-item .key {
+  position: static;
+  flex: none;
+}
+.fav-item img {
+  width: 28px;
+  height: 28px;
+  background: #f4f1ea;
+  border-radius: 4px;
+}
+.fav-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.fav-item button {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+}
+.fav-item button:hover {
+  background: var(--danger);
+  color: #fff;
 }
