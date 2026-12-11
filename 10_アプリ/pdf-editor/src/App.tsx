@@ -89,6 +89,7 @@ interface StampFav {
 const FAV_KEY = 'pdf-editor.stampFavs.v1';
 const FAV_LIMIT = 9;
 const DEFAULT_FAVS: StampFav[] = [
+  { text: '山田', shape: 'round' as StampShape },
   { text: '承認', shape: 'round' as StampShape },
   { text: '確認', shape: 'round' as StampShape },
   { text: '済', shape: 'round' as StampShape },
@@ -189,7 +190,7 @@ export default function App() {
   const [hl, setHl] = useState({ color: HL_COLORS[0].value, opacity: 0.4 });
   const [stamp, setStamp] = useState<StampProps>({
     shape: 'round',
-    text: '承認',
+    text: '山田',
     top: '承認',
     bottom: '佐藤',
     date: todayIso(),
@@ -962,6 +963,12 @@ export default function App() {
     notify(`マイ印に登録しました（キー ${next.length}）`);
   };
 
+  const resetFavs = () => {
+    if (!window.confirm('マイ印を初期設定（1:山田 2:承認 3:確認 4:済 5:日付印）に戻しますか？')) return;
+    setFavs(DEFAULT_FAVS);
+    saveFavs(DEFAULT_FAVS);
+  };
+
   const removeFav = (id: string) => {
     const next = favs.filter((f) => f.id !== id);
     setFavs(next);
@@ -1650,6 +1657,9 @@ export default function App() {
                       </button>
                     </div>
                   ))}
+                  <button className="fav-reset" onClick={resetFavs}>
+                    初期設定に戻す
+                  </button>
                 </div>
               )}
             </div>

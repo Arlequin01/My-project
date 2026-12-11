@@ -16,7 +16,8 @@ export interface StampOptions {
 }
 
 const STAMP_FONT =
-  '"Hiragino Mincho ProN","Hiragino Mincho Pro","Yu Mincho","YuMincho","MS PMincho","MS Mincho","Noto Serif JP","Noto Serif CJK JP",serif';
+  // 印影は明朝体。Mac=ヒラギノ明朝、Windows=游明朝（無ければMS明朝）を使う
+  '"Hiragino Mincho ProN","Hiragino Mincho Pro","Yu Mincho","YuMincho","游明朝","游明朝体","MS PMincho","MS Mincho","ＭＳ 明朝","IPAexMincho","IPAMincho","Noto Serif JP","Noto Serif CJK JP",serif';
 
 const PX = 600; // 生成解像度（一辺のピクセル数）
 

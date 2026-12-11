@@ -816,3 +816,14 @@ button.small {
   background: var(--danger);
   color: #fff;
 }
+.fav-reset {
+  align-self: flex-end;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-decoration: underline;
+}
+.fav-reset:hover {
+  color: #fff;
+}
