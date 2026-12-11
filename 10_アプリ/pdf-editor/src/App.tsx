@@ -101,7 +101,7 @@ const DEFAULT_FAVS: StampFav[] = [
     shape: f.shape,
     text: f.text,
     top: '承認',
-    bottom: '佐藤',
+    bottom: '山田',
     date: todayIso(),
     dateFormat: 'ymd',
     sizeMm: f.shape === 'date' ? 18 : 13,
@@ -192,7 +192,7 @@ export default function App() {
     shape: 'round',
     text: '山田',
     top: '承認',
-    bottom: '佐藤',
+    bottom: '山田',
     date: todayIso(),
     dateFormat: 'ymd',
     sizeMm: 15,
@@ -964,7 +964,7 @@ export default function App() {
   };
 
   const resetFavs = () => {
-    if (!window.confirm('マイ印を初期設定（1:山田 2:承認 3:確認 4:済 5:日付印）に戻しますか？')) return;
+    if (!window.confirm('マイ印を初期設定（1:山田 2:承認 3:確認 4:済 5:日付印（山田））に戻しますか？')) return;
     setFavs(DEFAULT_FAVS);
     saveFavs(DEFAULT_FAVS);
   };
