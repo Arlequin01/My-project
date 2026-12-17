@@ -13,8 +13,11 @@ export interface PageAnnotations {
 
 /** 編集レイヤーの出力解像度（1pt あたりのピクセル数）。4 ≒ 288dpi */
 const EXPORT_SCALE = 4;
-/** 1ページあたりの最大ピクセル数（メモリ保護。超える場合は解像度を下げる） */
-const MAX_PIXELS = 40_000_000;
+/**
+ * 1ページあたりの最大ピクセル数。Safari（Mac/iPad）のキャンバス上限に合わせる。
+ * A4・A3 は 288dpi のまま、それより大きい図面等は自動的に解像度を下げる。
+ */
+const MAX_PIXELS = 16_000_000;
 
 async function renderLayerPng(a: PageAnnotations): Promise<Uint8Array> {
   let scale = EXPORT_SCALE;

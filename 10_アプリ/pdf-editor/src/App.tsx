@@ -36,6 +36,11 @@ const STAMP_PRESETS = ['承認', '確認', '済', '検印', '受領', '至急'];
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const MM_TO_PT = 72 / 25.4;
 const HISTORY_LIMIT = 80;
+/**
+ * 1枚のキャンバスの最大ピクセル数。Safari（Mac/iPad）はChromeよりキャンバスの上限が小さく、
+ * 超えると真っ白になるため、Retina画面での高倍率表示ではこの範囲に解像度を抑える。
+ */
+const CANVAS_PIXEL_LIMIT = 16_000_000;
 
 interface PageHistory {
   stack: string[];
@@ -749,14 +754,18 @@ export default function App() {
       const vp1 = page.getViewport({ scale: 1 });
       setPageSize({ w: vp1.width, h: vp1.height });
       const fc = fcRef.current;
+      const dpr = window.devicePixelRatio || 1;
+      const cssPixels = vp1.width * zoom * vp1.height * zoom;
       if (fc) {
+        // Retina で上限を超える倍率のときは、編集レイヤーの高精細化を止めて Safari の描画失敗を防ぐ
+        fc.enableRetinaScaling = cssPixels * dpr * dpr <= CANVAS_PIXEL_LIMIT;
         fc.setDimensions({ width: vp1.width * zoom, height: vp1.height * zoom });
         fc.setZoom(zoom);
         fc.calcOffset();
         fc.requestRenderAll();
       }
-      const dpr = window.devicePixelRatio || 1;
-      const vp = page.getViewport({ scale: zoom * dpr });
+      const maxScale = Math.sqrt(CANVAS_PIXEL_LIMIT / (vp1.width * vp1.height));
+      const vp = page.getViewport({ scale: Math.min(zoom * dpr, maxScale) });
       // オフスクリーンに描いてから転写（ズーム時のちらつき防止）
       const off = document.createElement('canvas');
       off.width = Math.floor(vp.width);

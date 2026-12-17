@@ -3,6 +3,19 @@
 ブラウザだけで動く簡易PDF編集ツール。**ファイルは外部に一切送信しません**
 （ビルド済み HTML に Content-Security-Policy を設定し、外部通信をブラウザ側で禁止しています）。
 
+## 起動方法（Windows・Mac 共通の1ファイル）
+
+| OS | 手順 | 必要なもの |
+|---|---|---|
+| Windows | Dropbox の `業務管理/10_アプリ/` にある本ファイルをダブルクリック（Edge または Chrome） | なし |
+| Mac | Finder で同じ場所を開いてダブルクリック（Safari または Chrome） | **Safari 17.4 以降**（macOS Ventura 以降で更新可）。古い Safari で PDF が開けない場合は Chrome を使う |
+
+- インストール不要・外部通信なし。Dropbox で同期した同じファイルを両方の PC で使う。
+- Dropbox で「オンラインのみ」になっている場合は、Mac は右クリック →「オフラインで使用可能にする」で常に手元に置ける。
+- ショートカットは Windows の Ctrl が Mac では ⌘。Mac のトラックパッドのピンチでも拡大縮小できる。
+- マイ印の登録は PC・ブラウザごと（Windows と Mac では別々に保存される）。
+- 動作確認：Chromium（Linux）で実施済み。**Mac 実機・Safari での確認はしていない。**
+
 ## 使い方（利用者向け）
 
 1. `dist/index.html` をダブルクリック（Chrome / Edge / Safari / Firefox）
